@@ -519,4 +519,261 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="gr
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Resultado ($)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    required
+                    value={pnl}
+                    onChange={(e) => setPnl(e.target.value)}
+                    placeholder="Ej: 150 o -80"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">¿Seguiste tu plan?</label>
+                  <select
+                    value={followedPlan}
+                    onChange={(e) =>
+                      setFollowedPlan(
+                        e.target.value === 'NO' ? 'NO' : e.target.value === 'PARCIAL' ? 'PARCIAL' : 'SI'
+                      )
+                    }
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="SI">Sí, al 100%</option>
+                    <option value="PARCIAL">Parcialmente</option>
+                    <option value="NO">No</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Emoción dominante</label>
+                <select
+                  value={emotion}
+                  onChange={(e) => setEmotion(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                >
+                  {EMOTIONS.map((em) => (
+                    <option key={em} value={em}>
+                      {em}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Notas</label>
+                <textarea
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  rows={3}
+                  placeholder="¿Qué viste? ¿Qué sentiste antes y después de entrar?"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500 resize-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingTrade}
+                className="w-full inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold py-2.5 rounded-xl text-sm transition"
+              >
+                <Plus className="w-4 h-4" /> {savingTrade ? 'Guardando...' : 'Guardar operación'}
+              </button>
+            </form>
+
+            <section className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+              <h2 className="text-base font-bold text-white">Historial de Operaciones</h2>
+              {trades.length === 0 ? (
+                <p className="text-sm text-slate-400">Todavía no registraste operaciones.</p>
+              ) : (
+                <ul className="space-y-2 max-h-[640px] overflow-y-auto pr-1">
+                  {trades.map((t) => (
+                    <li
+                      key={t.id}
+                      className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-bold text-white">{t.asset}</span>
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                              t.direction === 'LONG'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-rose-500/15 text-rose-300'
+                            }`}
+                          >
+                            {t.direction}
+                          </span>
+                          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" /> {t.date} {t.time}
+                          </span>
+                        </div>
+                        <p className="text-xs text-indigo-300">{t.emotion}</p>
+                        <p className="text-[11px] text-slate-400 inline-flex items-center gap-1">
+                          {t.followedPlan === 'SI' ? (
+                            <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <AlertTriangle className="w-3 h-3 text-amber-400" />
+                          )}
+                          Plan: {t.followedPlan === 'SI' ? 'Sí' : t.followedPlan === 'PARCIAL' ? 'Parcial' : 'No'}
+                        </p>
+                        {t.notes && <p className="text-xs text-slate-300 break-words">{t.notes}</p>}
+                      </div>
+                      <div className="flex flex-col items-end gap-2 shrink-0">
+                        <span
+                          className={`text-sm font-bold font-mono ${t.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
+                        >
+                          {t.pnl >= 0 ? '+' : ''}${t.pnl.toFixed(2)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTrade(t.id)}
+                          className="text-slate-500 hover:text-rose-400 transition"
+                          aria-label="Eliminar operación"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'backtest' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+              <h2 className="text-base font-bold text-white">Resultado por Emoción</h2>
+              {stats.sortedEmotions.length === 0 ? (
+                <p className="text-sm text-slate-400">Registrá operaciones para ver el análisis.</p>
+              ) : (
+                <ul className="space-y-2">
+                  {stats.sortedEmotions.map(([name, data]) => (
+                    <li key={name} className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm text-white">{name}</span>
+                        <span
+                          className={`text-sm font-mono font-bold ${data.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
+                        >
+                          {data.pnl >= 0 ? '+' : ''}${data.pnl.toFixed(2)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        {data.count} operaciones · Win rate {((data.wins / data.count) * 100).toFixed(0)}%
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+              <h2 className="text-base font-bold text-white">Resultado por Hora</h2>
+              {stats.sortedHours.length === 0 ? (
+                <p className="text-sm text-slate-400">Registrá operaciones para ver el análisis.</p>
+              ) : (
+                <ul className="space-y-2">
+                  {[...stats.sortedHours]
+                    .sort((a, b) => a[0].localeCompare(b[0]))
+                    .map(([hour, value]) => (
+                      <li
+                        key={hour}
+                        className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between"
+                      >
+                        <span className="text-sm text-slate-300 inline-flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5" /> {hour}
+                        </span>
+                        <span
+                          className={`text-sm font-mono font-bold ${value >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
+                        >
+                          {value >= 0 ? '+' : ''}${value.toFixed(2)}
+                        </span>
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'diagnosis' && (
+          <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <h2 className="text-base font-bold text-white">Diagnóstico de Disciplina</h2>
+            {trades.length === 0 ? (
+              <p className="text-sm text-slate-400">Registrá operaciones para obtener tu diagnóstico.</p>
+            ) : (
+              (() => {
+                const offPlan = trades.filter((t) => t.followedPlan !== 'SI');
+                const onPlan = trades.filter((t) => t.followedPlan === 'SI');
+                const offPnl = offPlan.reduce((a, t) => a + t.pnl, 0);
+                const onPnl = onPlan.reduce((a, t) => a + t.pnl, 0);
+                const discipline = ((onPlan.length / trades.length) * 100).toFixed(0);
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
+                      <p className="text-xs text-slate-400">Disciplina</p>
+                      <p className="text-xl font-bold font-mono text-emerald-400 mt-1">{discipline}%</p>
+                    </div>
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
+                      <p className="text-xs text-slate-400 inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> Siguiendo el plan
+                      </p>
+                      <p className={`text-xl font-bold font-mono mt-1 ${onPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {onPnl >= 0 ? '+' : ''}${onPnl.toFixed(2)}
+                      </p>
+                    </div>
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
+                      <p className="text-xs text-slate-400 inline-flex items-center gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400" /> Fuera del plan
+                      </p>
+                      <p className={`text-xl font-bold font-mono mt-1 ${offPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {offPnl >= 0 ? '+' : ''}${offPnl.toFixed(2)}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()
+            )}
+          </section>
+        )}
+
+        {activeTab === 'coach' && (
+          <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+            <h2 className="text-base font-bold text-white inline-flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-400" /> Psicotrading
+            </h2>
+            <ul className="space-y-2 text-sm text-slate-300">
+              {consecutiveLosses >= 2 && (
+                <li className="bg-rose-950/40 border border-rose-800/60 rounded-xl p-3">
+                  Llevás {consecutiveLosses} pérdidas seguidas. Cerrá la plataforma, respirá y volvé mañana con la mente
+                  limpia.
+                </li>
+              )}
+              {stats.bestEmotion && (
+                <li className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                  Tu mejor rendimiento aparece cuando operás con <b className="text-indigo-300">{stats.bestEmotion[0]}</b>.
+                  Buscá replicar ese estado antes de cada sesión.
+                </li>
+              )}
+              {stats.worstHour && (
+                <li className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                  La franja de las <b className="text-rose-300">{stats.worstHour[0]}</b> te está costando dinero.
+                  Considerá no operar en ese horario.
+                </li>
+              )}
+              <li className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                Antes de cada entrada, preguntate: ¿esta operación está en mi plan o la estoy tomando por emoción?
+              </li>
+            </ul>
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
