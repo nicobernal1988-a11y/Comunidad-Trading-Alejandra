@@ -35,7 +35,7 @@ export default function Intro() {
     <div className={saliendo ? 'intro saliendo' : 'intro'}>
       <style>{CSS}</style>
       <div className="intro-capa">
-        <img src="/toro.jpg" alt="" />
+        <img src="/torito.jpg" alt="" />
       </div>
       <div className="intro-sombra" />
       <div className="intro-texto">
