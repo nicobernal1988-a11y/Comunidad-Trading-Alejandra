@@ -1,7 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
-import Intro from './Intro';
+import Intro from './letras';
 import './index.css';
 
 // Registra el Service Worker para que la aplicación funcione como PWA
