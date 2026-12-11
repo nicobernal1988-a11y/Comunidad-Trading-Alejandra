@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import App from './Diario';
+import App from './Diario (1)';
 import Intro from './letras';
 import Instalar from './Instalar';
 import './index.css';
