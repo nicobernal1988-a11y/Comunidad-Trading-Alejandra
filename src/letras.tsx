@@ -14,7 +14,7 @@ const CSS = `
 @media (prefers-reduced-motion:reduce){.intro img{animation:none}.intro.saliendo .intro-capa{transform:none}}
 `;
 
-const sonido = new Audio('/explosion%20(1).mp3');
+const sonido = new Audio('/trueno.mp3');
 
 export default function Intro() {
   const [saliendo, setSaliendo] = useState(false);
