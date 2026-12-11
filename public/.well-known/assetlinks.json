@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "dev.workers.nicobernal_1988.comunidad_trading_alejandra.twa",
+        "sha256_cert_fingerprints": ["EE:F3:44:65:D1:A8:CA:4A:D0:FE:76:39:2C:44:BD:C3:60:78:F5:77:24:F5:D3:BE:A0:6B:F9:C7:3D:50:EF:35"]
+      }
+    }]
