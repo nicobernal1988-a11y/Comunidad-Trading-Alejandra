@@ -1,0 +1,320 @@
+import { useEffect, useMemo, useState } from 'react';
+import { collection, doc, onSnapshot, orderBy, query, updateDoc, addDoc } from 'firebase/firestore';
+import { analizar, Modo, Resultado, Vela } from './confluencias';
+import { armarPlan, atr, zonas, Ajustes, Plan } from './plan2';
+
+const PARES = ['BTCUSDT', 'PAXGUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'LTCUSDT'];
+const NOMBRE: Record<string, string> = { PAXGUSDT: 'PAXGUSDT (Oro / XAUUSD)' };
+const TEMPOS: Record<string, number> = { '1m': 60000, '5m': 300000, '15m': 900000 };
+const MODOS: { id: Modo; titulo: string; texto: string }[] = [
+  { id: 'impulso', titulo: 'Impulso', texto: 'Evalúa la fuerza del movimiento actual y si puede continuar.' },
+  { id: 'reversion', titulo: 'Reversión', texto: 'Busca agotamiento del movimiento y señales de cambio.' },
+  { id: 'ruptura', titulo: 'Ruptura', texto: 'Comprueba la salida de un nivel y filtra falsas rupturas.' },
+  { id: 'auto', titulo: 'Auto', texto: 'Compara los tres enfoques y muestra el más coherente.' },
+];
+const HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com'];
+
+async function pedirVelas(par: string, tf: string, extra = ''): Promise<Vela[]> {
+  let ultimo: unknown;
+  for (const h of HOSTS) {
+    try {
+      const r = await fetch(`${h}/api/v3/klines?symbol=${par}&interval=${tf}&limit=${extra ? 3 : 120}${extra}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j: unknown[][] = await r.json();
+      return j.map((k) => ({ t: Number(k[0]), o: +String(k[1]), h: +String(k[2]), l: +String(k[3]), c: +String(k[4]) }));
+    } catch (e) { ultimo = e; }
+  }
+  throw ultimo;
+}
+
+interface Registro {
+  id: string; par: string; tf: string; modo: Modo; sesgo: string; cumplidas: number;
+  precio: number; entradaMs: number; venceMs: number; resultado: 'ACIERTO' | 'ERROR' | 'EMPATE' | null; cierre: number | null;
+}
+
+
+// ---------- Vigilante: avisa cuando se juntan zona + condiciones ----------
+interface Alerta { simbolo: string; off: number; id: string; hora: string; tf: string; sesgo: 'ALCISTA' | 'BAJISTA'; cumplidas: number; plan: Plan; entradaMs: number }
+const AJ_INICIAL = { saldo: 100, riesgoPct: 2, ratio: 5, usdPorDolarPorLote: 1 };
+// Por símbolo: USD por cada 1 USD de movimiento con 1 lote, y diferencia entre el precio de Exness y el de Binance
+const SIM: Record<string, { nombre: string; usd: number; desfase: number }> = {
+  BTCUSDT: { nombre: 'BTC/USDT', usd: 1, desfase: 0 },
+  PAXGUSDT: { nombre: 'Oro (XAU/USD)', usd: 100, desfase: 0 },
+};
+const leerSim = (): typeof SIM => {
+  try { const j = JSON.parse(localStorage.getItem('vigilante_simbolos') || 'null'); if (j) return { BTCUSDT: { ...SIM.BTCUSDT, ...j.BTCUSDT }, PAXGUSDT: { ...SIM.PAXGUSDT, ...j.PAXGUSDT } }; } catch { /* sin almacenamiento */ }
+  return SIM;
+};
+const leerAjustes = (): Ajustes => {
+  try { const j = JSON.parse(localStorage.getItem('vigilante_ajustes') || 'null'); if (j && j.saldo > 0) return { ...AJ_INICIAL, ...j }; } catch { /* sin almacenamiento */ }
+  return AJ_INICIAL;
+};
+function avisar(texto: string, ctx: AudioContext | null) {
+  try { if (ctx) { const o = ctx.createOscillator(), g = ctx.createGain(); o.connect(g); g.connect(ctx.destination); o.frequency.value = 880; g.gain.setValueAtTime(0.25, ctx.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.9); o.start(); o.stop(ctx.currentTime + 0.9); } } catch { /* sin audio */ }
+  try { navigator.vibrate?.([300, 150, 300]); } catch { /* sin vibración */ }
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      if (navigator.serviceWorker) navigator.serviceWorker.ready.then((r) => r.showNotification('Vigilante', { body: texto })).catch(() => new Notification('Vigilante', { body: texto }));
+      else new Notification('Vigilante', { body: texto });
+    }
+  } catch { /* sin notificaciones */ }
+}
+
+function Vigilante({ db, uid }: { db: unknown; uid: string }) {
+  const [activo, setActivo] = useState(false);
+  const [aj, setAj] = useState<Ajustes>(leerAjustes);
+  const [alertas, setAlertas] = useState<Alerta[]>([]);
+  const [estado, setEstado] = useState('Apagado');
+  const [aviso, setAviso] = useState('');
+  const [ctx, setCtx] = useState<AudioContext | null>(null);
+  const [simbolo, setSimbolo] = useState('BTCUSDT');
+  const [sim, setSim] = useState(leerSim);
+  const cfg = sim[simbolo];
+
+  useEffect(() => { try { localStorage.setItem('vigilante_ajustes', JSON.stringify(aj)); } catch { /* sin almacenamiento */ } }, [aj]);
+  useEffect(() => { try { localStorage.setItem('vigilante_simbolos', JSON.stringify(sim)); } catch { /* sin almacenamiento */ } }, [sim]);
+
+  function encender() {
+    try { setCtx(new (window.AudioContext || (window as never as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)()); } catch { /* sin audio */ }
+    try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch { /* sin notificaciones */ }
+    setActivo(true); setEstado(`Vigilando ${cfg.nombre} en 1m y 5m...`);
+  }
+
+  useEffect(() => {
+    if (!activo) { setEstado('Apagado'); return; }
+    let vivo = true; const ultima: Record<string, number> = {}; let cache15: { t: number; v: Vela[] } | null = null;
+    async function revisar() {
+      try {
+        if (!cache15 || Date.now() - cache15.t > 60000) cache15 = { t: Date.now(), v: (await pedirVelas(simbolo, '15m')).filter((x) => x.t + TEMPOS['15m'] <= Date.now()) };
+        const v15 = cache15.v;
+        for (const tf of ['1m', '5m']) {
+          const cerradas = (await pedirVelas(simbolo, tf)).filter((x) => x.t + TEMPOS[tf] <= Date.now());
+          const ult = cerradas[cerradas.length - 1];
+          if (!ult || ultima[tf] === ult.t) continue;
+          ultima[tf] = ult.t;
+          const r = analizar(cerradas, 'auto', tf);
+          if (r.sesgo === 'SIN_CONDICIONES') continue;
+          const plan = armarPlan(r.sesgo, r.precio, zonas(v15, r.precio), atr(v15), { ...aj, usdPorDolarPorLote: cfg.usd });
+          if (!plan) continue;
+          const entradaMs = ult.t + TEMPOS[tf];
+          const hora = new Date(entradaMs).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+          const a: Alerta = { simbolo, off: cfg.desfase, id: `${simbolo}${tf}${entradaMs}`, hora, tf, sesgo: r.sesgo, cumplidas: r.cumplidas, plan, entradaMs };
+          if (!vivo) return;
+          setAlertas((x) => [a, ...x].slice(0, 20));
+          avisar(`${cfg.nombre} ${tf} ${hora}: se cumplieron ${r.cumplidas}/6 condiciones cerca de un ${plan.zona.tipo.toLowerCase()}. Revisá tu plan.`, ctx);
+        }
+        if (vivo) setEstado(`Vigilando ${cfg.nombre} en 1m y 5m · última revisión ${new Date().toLocaleTimeString('es-AR')}`);
+      } catch (e) { console.error(e); if (vivo) setEstado('Sin conexión con los precios. Reintentando...'); }
+    }
+    revisar(); const i = setInterval(revisar, 20000);
+    return () => { vivo = false; clearInterval(i); };
+  }, [activo, aj, ctx, simbolo, cfg.usd, cfg.desfase]);
+
+  async function guardarAlerta(a: Alerta) {
+    try {
+      await addDoc(collection(db as never, 'users', uid, 'analisis'), {
+        par: a.simbolo, tf: a.tf, modo: 'auto', sesgo: a.sesgo, cumplidas: a.cumplidas, precio: a.plan.entrada,
+        entradaMs: a.entradaMs, venceMs: a.entradaMs + TEMPOS[a.tf], resultado: null, cierre: null,
+        stop: a.plan.stop, objetivo: a.plan.objetivo, lotes: a.plan.lotes, origen: 'vigilante',
+      });
+      setAviso('Guardada en tu historial de análisis.');
+    } catch (e) { console.error(e); setAviso('No se pudo guardar.'); }
+  }
+
+  const num = (k: keyof Ajustes, etiqueta: string, paso = '0.01') => (
+    <label className="text-xs text-zinc-400">{etiqueta}
+      <input type="number" inputMode="decimal" step={paso} value={aj[k]} onChange={(e) => { const n = parseFloat(e.target.value); if (n > 0) setAj({ ...aj, [k]: n }); }}
+        className="mt-1 w-full bg-[#050505] border border-[#d4af37]/20 rounded-xl px-3 py-2 text-sm text-white" /></label>
+  );
+  const f2 = (n: number) => n.toLocaleString('es-AR', { maximumFractionDigits: 2 });
+  const caja = 'bg-[#0e0d0b] border border-[#d4af37]/20 rounded-2xl p-5 space-y-3';
+  return (
+    <section className={caja}>
+      <h2 className="text-base font-bold text-white">Vigilante de mercado</h2>
+      <p className="text-xs text-zinc-400">Revisa cada vela cerrada de 1m y 5m. Te avisa solo si hay 5 o más condiciones y el precio está cerca de un soporte o resistencia. Funciona mientras la app esté abierta.</p>
+      <label className="text-xs text-zinc-400 block">Activo a vigilar
+        <select value={simbolo} disabled={activo} onChange={(e) => setSimbolo(e.target.value)} className="mt-1 w-full bg-[#050505] border border-[#d4af37]/20 rounded-xl px-3 py-2 text-sm text-white">
+          {Object.entries(sim).map(([k, v]) => <option key={k} value={k}>{v.nombre}</option>)}
+        </select></label>
+      <div className="grid grid-cols-2 gap-3">
+        {num('saldo', 'Saldo de tu cuenta (USD)')}
+        {num('riesgoPct', 'Riesgo por operación (%)', '0.1')}
+        {num('ratio', 'Ratio beneficio/riesgo', '0.5')}
+        <label className="text-xs text-zinc-400">USD por cada 1 USD de movimiento con 1 lote
+          <input type="number" inputMode="decimal" step="0.01" value={cfg.usd} onChange={(e) => { const n = parseFloat(e.target.value); if (n > 0) setSim({ ...sim, [simbolo]: { ...cfg, usd: n } }); }}
+            className="mt-1 w-full bg-[#050505] border border-[#d4af37]/20 rounded-xl px-3 py-2 text-sm text-white" /></label>
+        <label className="text-xs text-zinc-400 col-span-2">Diferencia de precio: Exness menos Binance (USD)
+          <input type="number" inputMode="decimal" step="0.01" value={cfg.desfase} onChange={(e) => { const n = parseFloat(e.target.value); if (!Number.isNaN(n)) setSim({ ...sim, [simbolo]: { ...cfg, desfase: n } }); }}
+            className="mt-1 w-full bg-[#050505] border border-[#d4af37]/20 rounded-xl px-3 py-2 text-sm text-white" /></label>
+      </div>
+      <p className="text-[11px] text-zinc-500">Con tus datos arriesgás USD {f2((aj.saldo * aj.riesgoPct) / 100)} para ganar USD {f2((aj.saldo * aj.riesgoPct * aj.ratio) / 100)}. Verificá en Exness cuánto gana o pierde 1 lote por cada dólar de movimiento. Para el oro, el precio de Binance (PAXG) suele diferir del de Exness: compará los dos precios y cargá la diferencia, para que entrada, stop y objetivo salgan en precios de Exness.</p>
+      <button type="button" onClick={() => (activo ? setActivo(false) : encender())}
+        className={`w-full font-semibold py-2.5 rounded-xl text-sm ${activo ? 'border border-rose-500/60 text-rose-300' : 'bg-[#d4af37] text-black'}`}>
+        {activo ? 'Apagar Vigilante' : 'Encender Vigilante'}
+      </button>
+      <p className="text-xs text-zinc-400">{estado}</p>
+      {aviso && <p className="text-xs text-amber-300">{aviso}</p>}
+      {alertas.map((a) => (
+        <div key={a.id} className={`rounded-xl border-2 p-3 space-y-1 ${a.sesgo === 'ALCISTA' ? 'border-emerald-500/60 bg-emerald-950/30' : 'border-rose-500/60 bg-rose-950/30'}`}>
+          <p className="text-sm font-bold text-white">⚠ {SIM[a.simbolo]?.nombre ?? a.simbolo} · {a.tf} · {a.hora} — {a.plan.direccion === 'COMPRA' ? 'Posible compra' : 'Posible venta'} ({a.cumplidas}/6)</p>
+          <p className="text-xs text-zinc-300">Cerca de un {a.plan.zona.tipo.toLowerCase()} en {f2(a.plan.zona.nivel + a.off)} ({a.plan.zona.toques} toques){a.off ? ' · precios ya ajustados a Exness' : ''}</p>
+          <p className="text-xs text-white">Entrada {f2(a.plan.entrada + a.off)} · Stop {f2(a.plan.stop + a.off)} · Objetivo {f2(a.plan.objetivo + a.off)}</p>
+          <p className="text-xs text-white">Lote {a.plan.lotes.toFixed(2)} · Arriesgás USD {f2(a.plan.riesgoReal)} · Ratio 1:{a.plan.ratio}</p>
+          {a.plan.excedeRiesgo && <p className="text-xs font-bold text-amber-300">Atención: con el lote mínimo (0,01) arriesgás USD {f2(a.plan.riesgoReal)}, más que tu {aj.riesgoPct}% (USD {f2(a.plan.riesgoUSD)}). Mejor no entrar, o usar un stop más corto.</p>}
+          <p className="text-[11px] text-zinc-500">Es un aviso, no una orden. La decisión es tuya. El stop es obligatorio.</p>
+          <button type="button" onClick={() => guardarAlerta(a)} className="text-xs font-semibold border border-[#d4af37]/50 text-[#e8c75a] rounded-lg px-3 py-1.5">Guardar en mi historial</button>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+export default function Analizador({ db, uid }: { db: unknown; uid: string }) {
+  const [par, setPar] = useState(PARES[0]);
+  const [tf, setTf] = useState('1m');
+  const [modo, setModo] = useState<Modo>('auto');
+  const [res, setRes] = useState<Resultado | null>(null);
+  const [info, setInfo] = useState<{ par: string; tf: string; entradaMs: number } | null>(null);
+  const [cargando, setCargando] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [regs, setRegs] = useState<Registro[]>([]);
+  const [ahora, setAhora] = useState(Date.now());
+
+  useEffect(() => { const i = setInterval(() => setAhora(Date.now()), 1000); return () => clearInterval(i); }, []);
+
+  useEffect(() => {
+    const q = query(collection(db as never, 'users', uid, 'analisis'), orderBy('entradaMs', 'desc'));
+    return onSnapshot(q, (s) => setRegs(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Registro, 'id'>) }))), () => setMsg('No se pudo leer tu historial de análisis.'));
+  }, [db, uid]);
+
+  async function analizarAhora() {
+    setCargando(true); setMsg(''); setRes(null);
+    try {
+      const todas = await pedirVelas(par, tf);
+      const cerradas = todas.filter((v) => v.t + TEMPOS[tf] <= Date.now()); // sin la vela que sigue abierta
+      const r = analizar(cerradas, modo, tf);
+      const ult = cerradas[cerradas.length - 1];
+      setRes(r); setInfo({ par, tf, entradaMs: ult.t + TEMPOS[tf] });
+    } catch (e) {
+      console.error(e);
+      setMsg('No se pudieron traer los precios. Revisá tu conexión e intentá de nuevo.');
+    } finally { setCargando(false); }
+  }
+
+  async function guardar() {
+    if (!res || !info) return;
+    try {
+      await addDoc(collection(db as never, 'users', uid, 'analisis'), {
+        par: info.par, tf: info.tf, modo: res.modo, sesgo: res.sesgo, cumplidas: res.cumplidas,
+        precio: res.precio, entradaMs: info.entradaMs, venceMs: info.entradaMs + TEMPOS[info.tf], resultado: null, cierre: null,
+      });
+      setMsg('Guardado. Cuando pase el tiempo, la app comprueba sola si acertó.');
+    } catch (e) { console.error(e); setMsg('No se pudo guardar el análisis.'); }
+  }
+
+  // Comprueba los pendientes cuya vela ya cerró
+  useEffect(() => {
+    const pend = regs.filter((r) => r.resultado === null && r.venceMs + 5000 < ahora);
+    if (!pend.length) return;
+    let cancel = false;
+    (async () => {
+      for (const r of pend) {
+        try {
+          const v = await pedirVelas(r.par, r.tf, `&startTime=${r.entradaMs}`);
+          const vela = v.find((x) => x.t === r.entradaMs);
+          if (cancel || !vela) continue;
+          let resultado: Registro['resultado'];
+          if (r.sesgo === 'SIN_CONDICIONES') resultado = 'EMPATE';
+          else if (vela.c === r.precio) resultado = 'EMPATE';
+          else resultado = (vela.c > r.precio) === (r.sesgo === 'ALCISTA') ? 'ACIERTO' : 'ERROR';
+          await updateDoc(doc(db as never, 'users', uid, 'analisis', r.id), { resultado, cierre: vela.c });
+        } catch (e) { console.error('Verificación pendiente:', e); }
+      }
+    })();
+    return () => { cancel = true; };
+  }, [regs.map((r) => `${r.id}${r.resultado}`).join(), Math.floor(ahora / 20000)]); // eslint-disable-line
+
+  const stats = useMemo(() => {
+    const con = regs.filter((r) => r.sesgo !== 'SIN_CONDICIONES');
+    const ok = con.filter((r) => r.resultado === 'ACIERTO').length, mal = con.filter((r) => r.resultado === 'ERROR').length;
+    const cerrados = ok + mal;
+    return { ok, mal, cerrados, pend: con.filter((r) => r.resultado === null).length, pct: cerrados ? (ok / cerrados) * 100 : 0 };
+  }, [regs]);
+
+  const alcista = res?.sesgo === 'ALCISTA', bajista = res?.sesgo === 'BAJISTA';
+  const falta = info ? Math.max(0, info.entradaMs - ahora) : 0;
+  const caja = 'bg-[#0e0d0b] border border-[#d4af37]/20 rounded-2xl p-5 space-y-3';
+
+  return (
+    <div className="space-y-5">
+      <Vigilante db={db} uid={uid} />
+      <section className={caja}>
+        <h2 className="text-base font-bold text-white">Analizador de condiciones</h2>
+        <p className="text-xs text-zinc-400">Cuenta cuántas condiciones técnicas se cumplen. No predice el precio ni promete resultados.</p>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="text-xs text-zinc-400">Par
+            <select value={par} onChange={(e) => setPar(e.target.value)} className="mt-1 w-full bg-[#050505] border border-[#d4af37]/20 rounded-xl px-3 py-2 text-sm text-white">
+              {PARES.map((p) => <option key={p} value={p}>{NOMBRE[p] ?? p}</option>)}
+            </select></label>
+          <label className="text-xs text-zinc-400">Temporalidad
+            <select value={tf} onChange={(e) => setTf(e.target.value)} className="mt-1 w-full bg-[#050505] border border-[#d4af37]/20 rounded-xl px-3 py-2 text-sm text-white">
+              {Object.keys(TEMPOS).map((t) => <option key={t}>{t}</option>)}
+            </select></label>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          {MODOS.map((m) => (
+            <button key={m.id} type="button" onClick={() => setModo(m.id)}
+              className={`text-left rounded-xl p-3 border ${modo === m.id ? 'border-[#d4af37] bg-[#d4af37]/10' : 'border-[#d4af37]/20 bg-[#050505]'}`}>
+              <p className="text-sm font-bold text-[#e8c75a]">{m.titulo}</p>
+              <p className="text-[11px] text-zinc-400 mt-1">{m.texto}</p>
+            </button>
+          ))}
+        </div>
+        <button type="button" onClick={analizarAhora} disabled={cargando}
+          className="w-full bg-[#d4af37] disabled:opacity-60 text-black font-semibold py-2.5 rounded-xl text-sm">
+          {cargando ? 'Analizando...' : 'Analizar ahora'}
+        </button>
+        {msg && <p className="text-xs text-amber-300">{msg}</p>}
+      </section>
+
+      {res && info && (
+        <section className={`${caja} ${alcista ? 'border-emerald-500/50' : bajista ? 'border-rose-500/50' : ''}`}>
+          <p className="text-xs font-mono text-zinc-400">{info.par} · {res.modo.toUpperCase()} · {info.tf}</p>
+          <p className={`text-2xl font-extrabold ${alcista ? 'text-emerald-400' : bajista ? 'text-rose-400' : 'text-zinc-300'}`}>
+            {alcista ? 'Sesgo al alza' : bajista ? 'Sesgo a la baja' : 'Sin condiciones'}
+          </p>
+          <p className="text-sm text-white">Condiciones cumplidas: <b>{res.cumplidas} / {res.total}</b></p>
+          <div className="flex gap-1">{res.condiciones.map((c, i) => <span key={i} className={`h-1.5 flex-1 rounded ${c.ok ? (bajista ? 'bg-rose-500' : 'bg-emerald-500') : 'bg-zinc-700'}`} />)}</div>
+          <ul className="space-y-1">
+            {res.condiciones.map((c) => (
+              <li key={c.nombre} className="text-xs text-zinc-300 flex justify-between gap-2">
+                <span>{c.ok ? '✔' : '✘'} {c.nombre}</span><span className="text-zinc-500 text-right">{c.detalle}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-zinc-400">Precio al analizar: <b className="text-white">{res.precio}</b> · Se evalúa al cierre de la próxima vela de {info.tf}{falta > 0 ? ` (en ${Math.ceil(falta / 1000)} s)` : ''}.</p>
+          <p className="text-[11px] text-zinc-500">Es un conteo de confirmaciones, no una probabilidad de beneficio. Puede equivocarse y no es una recomendación de inversión.</p>
+          <button type="button" onClick={guardar} className="w-full border border-[#d4af37]/50 text-[#e8c75a] font-semibold py-2 rounded-xl text-sm">Guardar en mi historial de análisis</button>
+        </section>
+      )}
+
+      <section className={caja}>
+        <h2 className="text-base font-bold text-white">Tu historial real de aciertos</h2>
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="bg-[#050505] rounded-xl p-3"><p className="text-[11px] text-zinc-400">Acertó</p><p className="text-lg font-bold text-emerald-400">{stats.ok}</p></div>
+          <div className="bg-[#050505] rounded-xl p-3"><p className="text-[11px] text-zinc-400">Falló</p><p className="text-lg font-bold text-rose-400">{stats.mal}</p></div>
+          <div className="bg-[#050505] rounded-xl p-3"><p className="text-[11px] text-zinc-400">Acierto</p><p className="text-lg font-bold text-[#e8c75a]">{stats.cerrados ? stats.pct.toFixed(0) + '%' : '-'}</p></div>
+        </div>
+        <p className="text-[11px] text-zinc-500">{stats.cerrados < 30 ? `Con ${stats.cerrados} análisis el porcentaje todavía no dice nada: hacen falta cientos.` : 'Seguí sumando análisis para que el dato sea más confiable.'}{stats.pend ? ` Pendientes: ${stats.pend}.` : ''}</p>
+        <ul className="space-y-1 max-h-72 overflow-y-auto">
+          {regs.map((r) => (
+            <li key={r.id} className="bg-[#050505] rounded-lg px-3 py-2 text-xs flex justify-between gap-2">
+              <span className="text-zinc-300">{r.par} {r.tf} · {r.sesgo === 'ALCISTA' ? 'Alza' : r.sesgo === 'BAJISTA' ? 'Baja' : 'Sin cond.'} {r.cumplidas}/6</span>
+              <span className={r.resultado === 'ACIERTO' ? 'text-emerald-400' : r.resultado === 'ERROR' ? 'text-rose-400' : 'text-zinc-500'}>{r.resultado ?? 'Pendiente'}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}
