@@ -21,7 +21,7 @@ import {
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
-import Analizador from './Analizador6';
+import Analizador from './Analizador7';
 import {
   BookOpen,
   BarChart3,
