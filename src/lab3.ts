@@ -79,4 +79,36 @@ export function evaluarBarrida(v: Vela[], i: number, niv: Nivel[], tfMs: number)
 
 export function senalesBarrida(velas: Vela[], v1h: Vela[], v4h: Vela[], tfMs: number): Senal3[] {
   const niv = nivelesClave(v1h, v4h), out: Senal3[] = [];
-  for (let i = 20; i
+    for (let i = 20; velas.length - 1 > i; i++) { const s = evaluarBarrida(velas, i, niv, tfMs); if (s) out.push(s); }
+  return out;
+}
+
+// Plan para mostrar en la alerta (mismo formato que el resto de la app)
+export function planBarrida(s: Senal3, a: Ajustes): Plan {
+  const alc = s.sesgo === 'ALCISTA', dist = Math.abs(s.entrada - s.stop);
+  const riesgoUSD = (a.saldo * a.riesgoPct) / 100;
+  const exacto = Math.floor((riesgoUSD / (dist * a.usdPorDolarPorLote)) * 100) / 100;
+  const excede = 0.01 > exacto, lotes = excede ? 0.01 : exacto;
+  return {
+    direccion: alc ? 'COMPRA' : 'VENTA', entrada: s.entrada, stop: s.stop,
+    objetivo: alc ? s.entrada + dist * a.ratio : s.entrada - dist * a.ratio,
+    riesgoUSD, distanciaStop: dist, lotes, ratio: a.ratio, zona: { nivel: s.nivel, tipo: s.alto ? 'RESISTENCIA' : 'SOPORTE', toques: 1 },
+    riesgoReal: lotes * dist * a.usdPorDolarPorLote, excedeRiesgo: excede,
+  };
+}
+
+// Misma exigencia que el resto: 60+ operaciones, ganancia total, 2 de 3 meses positivos y estadísticamente clara (t >= 2).
+export function validarBarrida(velas: Vela[], sen: Senal3[], ratio: number, costo: number, dias: number): Validacion {
+  const n = velas.length - 1, ini = 20, tercio = Math.floor((n - ini) / 3), f = () => true;
+  const total = simular2(velas, sen, ini, n, ratio, costo, f);
+  const bloques = [0, 1, 2].map((k) => simular2(velas, sen, ini + k * tercio, k === 2 ? n : ini + (k + 1) * tercio, ratio, costo, f).netoR);
+  const positivos = bloques.filter((b) => b > 0).length;
+  const p = total.ops ? total.ganadas / total.ops : 0, sd = (ratio + 1) * Math.sqrt(p * (1 - p));
+  const t = total.ops && sd > 0 ? (total.netoR / total.ops) / (sd / Math.sqrt(total.ops)) : 0;
+  let motivo = '';
+  if (60 > total.ops) motivo = `Muy pocas operaciones (${total.ops}) para confiar.`;
+  else if (0 >= total.netoR) motivo = 'En total perdió plata en los últimos meses.';
+  else if (2 > positivos) motivo = 'Ganó solo en un tramo de los 3: no es constante.';
+  else if (2 > t) motivo = 'Ganó, pero la diferencia es tan chica que puede ser azar.';
+  return { ok: motivo === '', motivo, ops: total.ops, ganadas: total.ganadas, netoR: total.netoR, bloques, opsSinFiltro: total.ops, netoSinFiltro: total.netoR, fecha: Date.now(), costo, dias, t };
+}
